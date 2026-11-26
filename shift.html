@@ -284,7 +284,7 @@ function dayView(data,y,m){
   const chgOff=list.filter(x=>x.chg==="off"),chgOn=list.filter(x=>x.chg==="on");
   const live=k=>groups[k].filter(x=>x.chg!=="off").length;
   Object.keys(groups).forEach(k=>groups[k].sort((a,b)=>(a.chg==="off")-(b.chg==="off")));
-  const order=Object.keys(groups).sort((a,b)=>live(b)-live(a));
+  const PRI=["特定","柔整","架電"],pr=k=>{const i=PRI.indexOf(k);return i<0?99:i};const order=Object.keys(groups).sort((a,b)=>pr(a)-pr(b)||live(b)-live(a));
   let h=nav()+`<div class="dayhead">${m}月${d}日（${data.hol[d]?"祝":WD[cur.getDay()]}）${data.hol[d]?`<span class="pill cnt">${esc(data.hol[d])}</span>`:""}${isToday(cur)?`<span class="pill now">今日</span>`:""}<span class="pill cnt">出勤 ${work.length}人${work.some(x=>x.tw)?`（在宅 ${work.filter(x=>x.tw).length}人）`:""}</span></div>`;
   if(!work.length&&!off.length)return h+`<p class="empty">この日のシフトはありません</p>`;
   let rows="";
