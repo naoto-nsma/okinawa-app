@@ -189,9 +189,9 @@ const pad=n=>String(n).padStart(2,"0");
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const $=id=>document.getElementById(id);
 const OFF=["有休","休","公休","希望休","休み"];
-const DUTY_COLOR={"総務":"#e6e0f7","テレ":"#dcebfb","特定":"#d9f0de","点検":"#fbe8c8","柔整":"#fbdde4","架電":"#d6eff5","浦添":"#efe4d0","発送":"#fff0b8","登録":"#e9e2d6","業者登録":"#e9e2d6","本社":"#e3e3e3","企画":"#efdcf4","有休":"#eeeeee"};
+const DUTY_COLOR={"総務":"#e6e0f7","テレ":"#dcebfb","特定":"#d9f0de","点検":"#fbe8c8","柔整":"#fbdde4","架電":"#d6eff5","浦添":"#efe4d0","発送":"#fff0b8","登録":"#e9e2d6","業者登録":"#e9e2d6","本社":"#e3e3e3","企画":"#efdcf4","有休":"#eeeeee","有給":"#fff4b0","事業者健診":"#e2f3c4"};
 const dutyBg=d=>DUTY_COLOR[d]||"#ececec";
-const short=d=>d.length>=4?d.slice(0,2)+"<br>"+d.slice(2):esc(d);
+const SHORT={"事業者健診":"健診"};const short=d=>SHORT[d]?esc(SHORT[d]):d.length>=4?d.slice(0,2)+"<br>"+d.slice(2):esc(d);
 const now=new Date();
 let tab="day", cur=new Date(now.getFullYear(),now.getMonth(),now.getDate()), months={}, me="";
 try{me=localStorage.getItem("shiftMe")||localStorage.getItem("lastName")||""}catch(e){}
@@ -284,7 +284,7 @@ function dayView(data,y,m){
   const chgOff=list.filter(x=>x.chg==="off"),chgOn=list.filter(x=>x.chg==="on");
   const live=k=>groups[k].filter(x=>x.chg!=="off").length;
   Object.keys(groups).forEach(k=>groups[k].sort((a,b)=>(a.chg==="off")-(b.chg==="off")));
-  const PRI=["特定","柔整","架電"],pr=k=>{const i=PRI.indexOf(k);return i<0?99:i};const order=Object.keys(groups).sort((a,b)=>pr(a)-pr(b)||live(b)-live(a));
+  const PRI=["特定","柔整","架電"],LAST=["有給","有休"],pr=k=>{if(LAST.includes(k))return 999;const i=PRI.indexOf(k);return i<0?99:i};const order=Object.keys(groups).sort((a,b)=>pr(a)-pr(b)||live(b)-live(a));
   let h=nav()+`<div class="dayhead">${m}月${d}日（${data.hol[d]?"祝":WD[cur.getDay()]}）${data.hol[d]?`<span class="pill cnt">${esc(data.hol[d])}</span>`:""}${isToday(cur)?`<span class="pill now">今日</span>`:""}<span class="pill cnt">出勤 ${work.length}人${work.some(x=>x.tw)?`（在宅 ${work.filter(x=>x.tw).length}人）`:""}</span></div>`;
   if(!work.length&&!off.length)return h+`<p class="empty">この日のシフトはありません</p>`;
   let rows="";
