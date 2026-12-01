@@ -111,7 +111,7 @@ table.dt tr.chgrow td.k{color:#b42318;font-weight:700}
 table.dt .memo{display:inline-block;margin-left:5px;padding:0 5px;border-radius:6px;font-size:.78rem;line-height:1.6;font-weight:700;color:var(--memo);background:var(--memo-soft);vertical-align:1px}
 table.mt s.was{color:#b42318;font-size:.72rem;text-decoration-thickness:1.5px}
 table.mt .du.cg{box-shadow:0 0 0 2px #e5484d}
-table.mt td.hm{position:relative} table.mt td.hm::after{content:"";position:absolute;top:0;right:0;border-style:solid;border-width:0 7px 7px 0;border-color:transparent var(--memo) transparent transparent}
+table.mt td.hm{position:relative} table.mt .du.du2{display:block;margin:1px auto;font-size:.7rem;line-height:1.35} table.dt .pt{display:inline-block;margin-left:5px;padding:0 5px;border-radius:6px;font-size:.78rem;line-height:1.6;font-weight:700;color:#185FA5;background:#E6F1FB;vertical-align:1px} @media (prefers-color-scheme: dark){table.dt .pt{color:#B5D4F4;background:#0C447C}} table.mt td.hm::after{content:"";position:absolute;top:0;right:0;border-style:solid;border-width:0 7px 7px 0;border-color:transparent var(--memo) transparent transparent}
 
 #status:empty{display:none}
 .notice{border-radius:10px;padding:12px 14px;background:var(--accent-soft);font-size:.95rem}
@@ -191,7 +191,7 @@ const $=id=>document.getElementById(id);
 const OFF=["有休","休","公休","希望休","休み"];
 const DUTY_COLOR={"総務":"#e6e0f7","テレ":"#dcebfb","特定":"#d9f0de","点検":"#fbe8c8","柔整":"#fbdde4","架電":"#d6eff5","浦添":"#efe4d0","発送":"#fff0b8","登録":"#e9e2d6","業者登録":"#e9e2d6","本社":"#e3e3e3","企画":"#efdcf4","有休":"#eeeeee","有給":"#fff4b0","事業者健診":"#e2f3c4"};
 const dutyBg=d=>DUTY_COLOR[d]||"#ececec";
-const SHORT={"事業者健診":"健診"};const short=d=>SHORT[d]?esc(SHORT[d]):d.length>=4?d.slice(0,2)+"<br>"+d.slice(2):esc(d);
+const SHORT={"事業者健診":"健診"};const ALIAS={"健診":"事業者健診"};const short=d=>SHORT[d]?esc(SHORT[d]):d.length>=4?esc(d.slice(0,2))+"<br>"+esc(d.slice(2)):esc(d);
 const now=new Date();
 let tab="day", cur=new Date(now.getFullYear(),now.getMonth(),now.getDate()), months={}, me="";
 try{me=localStorage.getItem("shiftMe")||localStorage.getItem("lastName")||""}catch(e){}
@@ -220,7 +220,15 @@ function parse(grid,notes,tele,nameBg,BASE,Y,M){
         else if(isOff(b)){chg="off";was=a||"出勤";duty=b||"休み"}else{chg="on";was=isOff(a)?(a||"休み"):a;duty=b}}
       const memo=[notes[r+","+c],notes[r+","+(c+1)]].filter(Boolean).join(" ").replace(/\s+/g," ");
       const bt=!memo&&BASE[name]?BASE[name][new Date(Y,M-1,d).getDay()]||"":"";
-      (days[d]=days[d]||[]).push({name,duty,chg,was,memo:memo||(chg==='off'?'':bt),tw:twc===null?TW.has(r+","+c):twc,tel:/TEL/i.test(extra)||/TEL/i.test(duty)});
+      // 1日に2つの業務：「浦添・健診」（メモは「9:00-12:00／13:00-17:00」のように「／」で区切る）
+      let parts=null;const raw=duty;
+      was=ALIAS[was]||was;
+      if(!chg&&/[・･]/.test(duty)){const ps=duty.split(/\s*[・･]\s*/).filter(p=>p&&!/^TEL$/i.test(p)&&!OFF.includes(p)&&!/^休み?$/.test(p)).map(p=>ALIAS[p]||p);
+        if(ps.length>=2){const ms=memo?memo.split(/\s*／\s*|\s+\/\s+/):[];const L=ps.length===2?["午前","午後"]:ps.map((_,i)=>"①②③④⑤"[i]||String(i+1));
+          parts=ps.map((p,i)=>({duty:p,label:L[i],memo:ms.length===ps.length?ms[i]:(i===0?(memo||bt):"")}));duty=ps[0]}
+        else duty=ps[0]||duty}
+      else duty=ALIAS[duty]||duty;
+      (days[d]=days[d]||[]).push({name,duty,parts,chg,was,memo:memo||(chg==='off'?'':bt),tw:twc===null?TW.has(r+","+c):twc,tel:/TEL/i.test(extra)||/TEL/i.test(raw)});
     });
   }
   // リーダー・サブリーダーだけ色を付ける：同じ色が3人以上いる色（メンバーの色）は付けない
@@ -263,8 +271,8 @@ function monthView(data,y,m){
     let r=`<td class="nm${nc?" hc":""}" title="${esc(n)}"${nc?` style="--nc:${nc}"`:""}>${esc(n)}</td>`;
     for(let d=1;d<=days;d++){
       const w=new Date(y,m-1,d).getDay(),e=map[n+"|"+d];
-      if(e&&e.duty&&e.chg!=="off")used.add(e.duty);
-      r+=`<td class="c ${kind(d)}${d===todayD?" now":""}${e&&e.memo?" hm":""}"${e&&e.memo?` title="${esc(e.memo)}"`:""}>${e&&e.chg==="off"?`<s class="was">${short(e.was)}</s>`:e&&e.duty?`<span class="du${e.tw?" twc":""}${e.chg?" cg":""}" style="background:${e.tw?"var(--tw-cell)":dutyBg(e.duty)}">${short(e.duty)}</span>`:""}${e&&e.tel?`<span class="t">TEL</span>`:""}</td>`;
+      if(e&&e.duty&&e.chg!=="off")(e.parts?e.parts.map(p=>p.duty):[e.duty]).forEach(x=>used.add(x));
+      r+=`<td class="c ${kind(d)}${d===todayD?" now":""}${e&&e.memo?" hm":""}"${e&&e.memo?` title="${esc(e.memo)}"`:""}>${e&&e.chg==="off"?`<s class="was">${short(e.was)}</s>`:e&&e.parts?e.parts.map(p=>`<span class="du du2${e.tw?" twc":""}" style="background:${e.tw?"var(--tw-cell)":dutyBg(p.duty)}">${short(p.duty)}</span>`).join(""):e&&e.duty?`<span class="du${e.tw?" twc":""}${e.chg?" cg":""}" style="background:${e.tw?"var(--tw-cell)":dutyBg(e.duty)}">${short(e.duty)}</span>`:""}${e&&e.tel?`<span class="t">TEL</span>`:""}</td>`;
     }
     return `<tr>${r}</tr>`;
   }).join("");
@@ -278,9 +286,9 @@ function dayView(data,y,m){
   const d=cur.getDate(),list=(data.days[d]||[]);
   const work=list.filter(x=>x.duty&&!OFF.includes(x.duty)),off=list.filter(x=>OFF.includes(x.duty));
   const tel=list.filter(x=>x.tel);
-  const groups={};work.forEach(x=>(groups[x.duty]=groups[x.duty]||[]).push(x));
+  const groups={};work.flatMap(x=>x.parts?x.parts.map((p,i)=>({...x,duty:p.duty,memo:p.memo,part:p.label,tel:x.tel&&i===0})):[x]).forEach(x=>(groups[x.duty]=groups[x.duty]||[]).push(x));
   list.filter(x=>x.chg==="off"&&x.was&&!OFF.includes(x.was)).forEach(x=>(groups[x.was]=groups[x.was]||[]).push(x));
-  const who=x=>x.chg==="off"?`<div class="nl gone"><span class="slot"></span><span class="nm2"><s>${esc(x.name)}</s><span class="chg">→${esc(x.duty==="休"?"休み":x.duty)}</span></span></div>`:`<div class="nl"><span class="slot">${x.tel?`<span class="telb">TEL</span>`:""}</span><span class="nm2">${esc(x.name)}${x.chg==="on"?`<span class="chg"><s>${esc(x.was==="休"?"休み":x.was)}</s>→出勤</span>`:""}${x.chg==="tw"?`<span class="chg"><s>事務所</s>→在宅</span>`:x.chg==="office"?`<span class="chg"><s>在宅</s>→事務所</span>`:x.tw?`<span class="tw">在宅</span>`:""}${x.memo?`<span class="memo">${esc(x.memo)}</span>`:""}</span></div>`;
+  const who=x=>x.chg==="off"?`<div class="nl gone"><span class="slot"></span><span class="nm2"><s>${esc(x.name)}</s><span class="chg">→${esc(x.duty==="休"?"休み":x.duty)}</span></span></div>`:`<div class="nl"><span class="slot">${x.tel?`<span class="telb">TEL</span>`:""}</span><span class="nm2">${esc(x.name)}${x.chg==="on"?`<span class="chg"><s>${esc(x.was==="休"?"休み":x.was)}</s>→出勤</span>`:""}${x.chg==="tw"?`<span class="chg"><s>事務所</s>→在宅</span>`:x.chg==="office"?`<span class="chg"><s>在宅</s>→事務所</span>`:x.tw?`<span class="tw">在宅</span>`:""}${x.part?`<span class="pt">${esc(x.part)}</span>`:""}${x.memo?`<span class="memo">${esc(x.memo)}</span>`:""}</span></div>`;
   const chgOff=list.filter(x=>x.chg==="off"),chgOn=list.filter(x=>x.chg==="on");
   const live=k=>groups[k].filter(x=>x.chg!=="off").length;
   Object.keys(groups).forEach(k=>groups[k].sort((a,b)=>(a.chg==="off")-(b.chg==="off")));
