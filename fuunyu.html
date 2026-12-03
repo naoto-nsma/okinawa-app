@@ -215,7 +215,7 @@ const APP_MOD="fuunyu";
 const IN_GAS=!!(window.google&&google.script&&google.script.run);
 const API_URL=((window.APP_CONFIG||{}).urls||{})[APP_MOD]||"";
 let KEY="";try{KEY=localStorage.getItem("passKey")||""}catch(e){}
-function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY|BUSY):/);return k?k[1]:""}
+function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY):/);return k?k[1]:""}
 function errText(e){return String((e&&e.message)||e||"").replace(/^.*?(BADKEY|NOKEY|BUSY):/,"")}
 function rawRpc(fn,args,key){
   if(IN_GAS)return new Promise((ok,ng)=>google.script.run.withSuccessHandler(ok).withFailureHandler(ng).rpc(fn,args,key));
@@ -224,8 +224,13 @@ function rawRpc(fn,args,key){
     if(fn==="ping"&&typeof MOCK!=="undefined")return Promise.resolve(true);
     return Promise.reject(new Error("設定ファイル（config.js）にURLが入っていません"));
   }
-  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key})})
-    .then(r=>r.json()).then(j=>{if(!j.ok)throw new Error(j.error);return j.data});
+  // 返事が来ないまま固まらないよう、90秒で打ち切る。通信の失敗は分かる言葉で知らせる
+  const ac=typeof AbortController!=="undefined"?new AbortController():null,tm=ac?setTimeout(()=>ac.abort(),90000):0;
+  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key}),signal:ac?ac.signal:undefined})
+    .then(r=>{if(!r.ok)throw Object.assign(new Error("サーバーが返事をしませんでした（"+r.status+"）。少し待ってから、もう一度お試しください"),{srv:1});return r.json()})
+    .then(j=>{if(!j.ok)throw new Error(String(j.error||"").replace(/^BUSY:/,""));return j.data},
+      e=>{throw new Error(e&&e.srv?e.message:e&&e.name==="AbortError"?"通信に時間がかかりすぎました。電波のよい所で、もう一度お試しください":e instanceof SyntaxError?"サーバーから正しい返事が来ませんでした。少し待ってから、もう一度お試しください":"通信できませんでした。電波を確かめて、もう一度お試しください")})
+    .finally(()=>{if(tm)clearTimeout(tm)});
 }
 function rpc(fn,args){return rawRpc(fn,args||[],KEY).catch(e=>{const c=errCode(e);if(c==="BADKEY"||c==="NOKEY")showGate(c==="NOKEY"?errText(e):"合言葉が変わりました。新しい合言葉を入力してください。");throw e})}
 function gateEsc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
@@ -258,7 +263,7 @@ function showGate(msg){
     btn.disabled=true;btn.textContent="確認しています…";err.hidden=true;
     try{await rawRpc("ping",[],v);try{localStorage.setItem("passKey",v)}catch(x){}KEY=v;location.reload()}
     catch(x){btn.disabled=false;btn.textContent="はじめる";const c=errCode(x);
-      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
+      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):(x&&x.message)||"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
   });
   setTimeout(()=>{const i=document.getElementById("gateKey");if(i)i.focus()},50);
 }
@@ -275,14 +280,20 @@ const S={init:null,rec:null,view:'list',filter:'',modal:null};
 
 /* ---------- サーバー呼び出し ---------- */
 function call(fn,...args){ return rpc(fn,args); }
-function fail(e){ if(errCode(e))return; toast('エラー：'+(e&&e.message||e)); console.error(e); }
+function fail(e){ if(errCode(e))return; toast('エラー：'+(e&&e.message||e),6000); console.error(e); }
+/* 入力中（メモ・数字の欄）は画面を描き直さない（打っている文字が消えないように）。描き直しは入力が終わってから */
+function typing(){ const a=document.activeElement; return !!(a&&a.closest&&a.closest('#app')&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); }
+function redraw(){ if(S.view!=='detail'||S.modal) return; if(typing()){ S.redrawLater=true; return; } S.redrawLater=false; renderDetail(); }
+document.addEventListener('focusout',()=>setTimeout(()=>{ if(S.redrawLater&&!typing()) redraw(); },0));
 
 /* ---------- 共通 ---------- */
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+/* onclick="f('…')" の中に入れる文字：JavaScriptの文字として安全にしてから、HTMLとしても安全にする（「'」を含む名前でもボタンが動くように） */
+function jsq(s){return esc(String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/</g,'\\x3c'))}
 function md(d){ if(!d)return''; const p=d.split('-'); return (+p[1])+'/'+(+p[2]); }
 function ymd(d){ if(!d)return''; const p=d.split('-'); return p[0]+'年'+(+p[1])+'月'+(+p[2])+'日'; }
 function atMd(at){ return at? md(at.slice(0,10)) : ''; }
-function toast(t){ const el=document.getElementById('toast'); el.textContent=t; el.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),2200); }
+function toast(t,ms){ const el=document.getElementById('toast'); el.textContent=t; el.classList.add('show'); clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.remove('show'),ms||2200); }
 function me(){ try{return localStorage.getItem('fuunyu_me')||''}catch(e){return S._me||''} }
 function setMe(v){ try{localStorage.setItem('fuunyu_me',v)}catch(e){} S._me=v; }
 function stepKubun(d){ return d.kubun.filter(k=>k.steps); }
@@ -370,7 +381,7 @@ function renderList(){
 function recRow(r){
   const t=todayStr();
   const lastTxt=r.last? (r.last.at.slice(0,10)===t?'今日':md(r.last.at.slice(0,10))+'（'+wd(r.last.at.slice(0,10))+'）')+' '+esc(r.last.by) : '';
-  return `<div class="rec" onclick="openRecord('${r.id}')">
+  return `<div class="rec" onclick="openRecord('${jsq(r.id)}')">
     <div class="d"><span class="dd">発送</span>${md(r.date)}</div>
     <div class="c"><b>${esc(r.customer)}</b><span class="muted">${r.total}枚</span>
       <div class="meta">${r.progress<100&&r.next?`<span class="nx">次：${esc(r.next)}</span>`:''}${lastTxt?`<span>最後の作業 ${lastTxt}</span>`:''}${r.days>1&&r.progress<100?`<span class="dayb">${r.days}日目</span>`:''}${r.progress===100&&r.days>1?`<span>${r.days}日間で完了</span>`:''}</div></div>
@@ -431,15 +442,18 @@ async function doCreate(b){
   try{
     const d=await call('createRecord',{customer:document.getElementById('nCust').value,date,counts,docCounts});
     S.init.records.unshift({id:d.id,customer:d.customer,date:d.date,total:total(d),progress:0,next:stepKubun(d).length?'印刷':'',last:null,days:0});
-    S.rec=d; renderDetail();
+    S.rec=d; noteSrv(d); renderDetail();
   }catch(e){ fail(e); b.disabled=false; b.textContent='作成する'; }
 }
 
 /* ---------- 詳細 ---------- */
 async function openRecord(id){
   document.getElementById('app').innerHTML='<div class="loading">読み込み中…</div>';
-  try{ S.rec=await call('getRecord',id); renderDetail(); }catch(e){ fail(e); renderList(); }
+  try{ S.rec=await call('getRecord',id); noteSrv(S.rec); renderDetail(); }catch(e){ fail(e); renderList(); }
 }
+/* サーバーに保存されている各欄の記録時刻（ほかの人の記録を上書きしないための確認に使う） */
+function noteSrv(d){ const m={cell:{},work:{}}; Object.keys(d.cells||{}).forEach(k=>m.cell[k]=d.cells[k].at||''); Object.keys(d.work||{}).forEach(k=>m.work[k]=d.work[k].at||''); S.srv={id:d.id,m}; }
+function srvAt(kind,key){ return S.srv&&S.rec&&S.srv.id===S.rec.id?(S.srv.m[kind][key]||''):undefined; }
 function nameCell(c){ return c&&c.names&&c.names.length? esc(c.names.join('・')) : ''; }
 
 function renderDetail(){
@@ -473,7 +487,7 @@ function renderDetail(){
             ${GROUPS.map(([gt,gc,ss])=>`
               <div class="grp ${gc}"><div class="gt">${gt}</div><div class="steps" style="--n:${ss.length}">
                 ${ss.map(s=>{const c=d.cells[k.name+'|'+s]; const n=nameCell(c); const pt=c&&c.part;
-                  return `<button class="step ${KEY_STEPS.includes(s)?'key':''} ${n&&!pt?'done':''} ${pt?'part':''} ${s===nx?'next':''}" onclick="pick('cell','${esc(k.name)}|${s}','${esc(k.name)}・${s}',${k.count})">
+                  return `<button class="step ${KEY_STEPS.includes(s)?'key':''} ${n&&!pt?'done':''} ${pt?'part':''} ${s===nx?'next':''}" onclick="pick('cell','${jsq(k.name+'|'+s)}','${jsq(k.name+'・'+s)}',${+k.count||0})">
                     <span class="l">${s}</span><span class="n ${n?'':'none'}">${n||'—'}</span>${pt?`<span class="dt">途中 ${pt}/${k.count}</span>`:''}${c&&c.at?`<span class="dt">${atMd(c.at)}</span>`:''}</button>`}).join('')}
               </div></div>`).join('')}
           </div>
@@ -492,7 +506,7 @@ function renderDetail(){
         ${d.docs.map(doc=>{const n=docCount(d,doc); const ov=(d.docCounts||{})[doc.name];
           return `<tr class="${n?'':'off'}">
           <td>${esc(doc.name)}</td>
-          <td class="num"><input class="dcnt ${ov!=null?'ov':''}" type="number" inputmode="numeric" min="0" value="${n}" title="枚数が違うときは直接入力" onchange="setDocCount('${esc(doc.name)}',this.value)"></td>
+          <td class="num"><input class="dcnt ${ov!=null?'ov':''}" type="number" inputmode="numeric" min="0" value="${n}" title="枚数が違うときは直接入力" onchange="setDocCount('${jsq(doc.name)}',this.value)"></td>
           <td>${esc(doc.side)}</td><td>${n?ck(doc.name+'|印刷'):'<span class="muted">なし</span>'}</td>
           <td>${esc(doc.fold)}</td><td>${n?ck(doc.name+'|折り'):'<span class="muted">なし</span>'}</td></tr>`}).join('')}
       </table></div>
@@ -502,7 +516,7 @@ function renderDetail(){
       <h2>作業内容チェックリスト</h2>
       <div class="work">
         ${WORK_ITEMS.map(w=>{const c=d.work[w]; const n=nameCell(c);
-          return `<div><button class="wbtn ${n?'done':''}" onclick="pick('work','${w}','${w}')">
+          return `<div><button class="wbtn ${n?'done':''}" onclick="pick('work','${jsq(w)}','${jsq(w)}')">
             <span class="wl">${w}</span><span class="wn ${n?'':'none'}">${n?atMd(c.at)+'　'+n:'未記録'}</span></button></div>
             <div>${workNotes(w,d)}</div>`}).join('')}
       </div>
@@ -513,7 +527,7 @@ function renderDetail(){
       ${stepKubun(d).map(k=>`
         <div class="cnt">
           <div><b>${esc(k.name)}</b></div>
-          <input type="number" inputmode="numeric" min="0" placeholder="${k.count}" value="${d.sent[k.name]!=null?d.sent[k.name]:''}" onchange="setSent('${esc(k.name)}',this.value)">
+          <input type="number" inputmode="numeric" min="0" placeholder="${k.count}" value="${d.sent[k.name]!=null?d.sent[k.name]:''}" onchange="setSent('${jsq(k.name)}',this.value)">
           <div class="formula">（ ${formula(sentOf(d,k),d.bundle||25)} ）</div>
         </div>`).join('')}
       <div class="total">${esc(d.customer)} 総発送件数：${stepKubun(d).reduce((s,k)=>s+sentOf(d,k),0)}
@@ -522,7 +536,7 @@ function renderDetail(){
 
     <div class="card">
       <h2>メモ</h2>
-      <textarea class="inp" rows="3" placeholder="差し替え・申し送りなど" onchange="saveField('memo','',this.value)">${esc(d.memo)}</textarea>
+      <textarea class="inp" rows="3" placeholder="差し替え・申し送りなど" maxlength="2000" oninput="memoInput(this.value)" onchange="memoDone(this.value)">${esc(d.memo)}</textarea>
     </div>
 
     <div class="row" style="margin-top:24px"><span class="spacer"></span>
@@ -531,7 +545,7 @@ function renderDetail(){
 }
 function ck(key){
   const c=S.rec.docChecks[key];
-  return `<button class="ck ${c?'on':''}" onclick="toggleDoc('${esc(key)}')"><span class="box">${c?'✓':''}</span><span class="who">${c?esc(c.by||'')+' '+atMd(c.at):'未'}</span></button>`;
+  return `<button class="ck ${c?'on':''}" onclick="toggleDoc('${jsq(key)}')"><span class="box">${c?'✓':''}</span><span class="who">${c?esc(c.by||'')+' '+atMd(c.at):'未'}</span></button>`;
 }
 function workNotes(w,d){
   const r=esc(d.reply||''), s=esc(d.send||''), m=esc(d.material||'');
@@ -562,7 +576,7 @@ function pick(kind,key,title,count){
     <div class="partrow"><input type="number" inputmode="numeric" min="1" id="partN" placeholder="枚数" value="${box[key]&&box[key].part||''}"><span class="muted">/ ${count||''}枚</span><span class="spacer"></span>
       <button class="btn" onclick="savePart()">途中まで記録</button></div>`:''}
     <div class="muted" style="margin-top:14px">ほかの人・複数人のとき</div>
-    <div class="staff">${staff.map(n=>`<button class="${cur.includes(n)?'on':''}" onclick="togStaff(this,'${esc(n)}')">${esc(n)}</button>`).join('')}</div>
+    <div class="staff">${staff.map(n=>`<button class="${cur.includes(n)?'on':''}" onclick="togStaff(this,'${jsq(n)}')">${esc(n)}</button>`).join('')}</div>
     <div class="row">
       ${cur.length?'<button class="btn danger" onclick="saveNames([])">記録を消す</button>':''}
       <span class="spacer"></span>
@@ -590,10 +604,12 @@ function closeModal(){ document.getElementById('mask').classList.remove('show');
 function saveNames(names,part){
   const {kind,key}=S.modal; closeModal();
   const box=kind==='cell'?S.rec.cells:S.rec.work;
+  // 同じ欄の保存がまだ終わっていないとき（続けて直したとき）は、自分の保存とぶつからないよう確認を省く
+  const seen=S.inflight&&S.inflight[kind+'|'+key]?undefined:srvAt(kind,key);
   if(names.length){ const old=box[key]; box[key]={names:names.slice(),at:nowStr(),by:me()}; if(part) box[key].part=part;
     if(old&&(old.part||old.hist)) box[key].hist=(old.hist||[]).concat(old.part?[{at:old.at,names:old.names,part:old.part}]:[]); } else delete box[key];
   renderDetail();
-  saveField(kind,key,part?{names,part}:names);
+  saveField(kind,key,part?{names,part}:names,{seen});
 }
 function toggleDoc(key){
   if(!needMe()) return;
@@ -604,23 +620,31 @@ function toggleDoc(key){
 function setDocCount(k,v){ S.rec.docCounts=S.rec.docCounts||{}; if(v==='') delete S.rec.docCounts[k]; else S.rec.docCounts[k]=+v; renderDetail(); saveField('doccount',k,v); }
 function setSent(k,v){ if(v==='') delete S.rec.sent[k]; else S.rec.sent[k]=+v; renderDetail(); saveField('sent',k,v); }
 
-async function saveField(kind,key,value){
-  const id=S.rec.id;
+async function saveField(kind,key,value,extra){
+  const id=S.rec.id, seq=S.seq=(S.seq||0)+1, fk=kind+'|'+key;
+  S.pending=(S.pending||0)+1; S.inflight=S.inflight||{}; S.inflight[fk]=(S.inflight[fk]||0)+1;
   try{
-    const d=await call('updateField',id,kind,key,value,me());
-    if(S.rec&&S.rec.id===id){ S.rec=d; if(S.view==='detail'&&!S.modal) renderDetail(); }
+    const d=await call('updateField',id,kind,key,value,me(),extra||null);
+    // 先に押した保存の返事があとから届いたときは、画面を古い内容に戻さない
+    if(seq===S.seq){ noteSrv(d); if(S.rec&&S.rec.id===id){ S.rec=d; redraw(); } }
+    else if(S.srv&&S.srv.id===d.id&&(kind==='cell'||kind==='work')){ const bx=kind==='cell'?d.cells:d.work; S.srv.m[kind][key]=(bx[key]&&bx[key].at)||''; }
     const r=S.init.records.find(x=>x.id===id); if(r){r.progress=progress(d);r.total=total(d);r.date=d.date;Object.assign(r,summary(d));}
     toast('保存しました');
-  }catch(e){ fail(e); }
+  }catch(e){
+    if(errCode(e)) return;
+    // 保存できなかったときは、画面に「保存済み」のように残さず、サーバーの最新の状態に戻す
+    toast('保存できませんでした：'+(e&&e.message||e)+'（最新の状態に戻しました。もう一度記録してください）',8000);
+    try{ const d=await call('getRecord',id); noteSrv(d); if(S.rec&&S.rec.id===id){ S.rec=d; S.seq++; redraw(); } }catch(e2){}
+  }finally{ S.pending--; S.inflight[fk]--; }
 }
-async function refresh(){ if(!S.rec)return; try{ S.rec=await call('getRecord',S.rec.id); renderDetail(); toast('最新の状態にしました'); }catch(e){fail(e)} }
+async function refresh(quiet){ if(!S.rec||S.pending)return; const id=S.rec.id; try{ const d=await call('getRecord',id); noteSrv(d); if(S.rec&&S.rec.id===id){ S.rec=d; redraw(); } if(!quiet) toast('最新の状態にしました'); }catch(e){ if(!quiet) fail(e); } }
 
 /* ---------- 枚数・日付の修正 ---------- */
 function editBasics(){
   const d=S.rec;
   document.getElementById('sheet').innerHTML=`
     <h3>枚数・日付を修正</h3>
-    <label class="f">発送日</label><input class="inp" type="date" id="eDate" value="${d.date}">
+    <label class="f">発送日</label><input class="inp" type="date" id="eDate" value="${esc(d.date)}">
     ${d.kubun.map(k=>`<label class="f">${esc(k.name)}</label><input class="inp" type="number" inputmode="numeric" data-k="${esc(k.name)}" value="${k.count}">`).join('')}
     <div class="row" style="margin-top:16px"><span class="spacer"></span>
       <button class="btn" onclick="closeModal()">やめる</button>
@@ -637,8 +661,8 @@ async function saveBasics(){
   renderDetail(); saveField('counts','',counts);
 }
 async function delRec(){
-  if(!confirm(`【${S.rec.customer}】${md(S.rec.date)} 発送分を削除します。元に戻せません。よろしいですか？`)) return;
-  try{ await call('deleteRecord',S.rec.id); S.init.records=S.init.records.filter(r=>r.id!==S.rec.id); toast('削除しました'); renderList(); }catch(e){fail(e)}
+  if(!confirm(`【${S.rec.customer}】${md(S.rec.date)} 発送分を削除します。よろしいですか？（控えはスプレッドシートの「削除した記録」タブに残ります）`)) return;
+  try{ await call('deleteRecord',S.rec.id,me()); S.init.records=S.init.records.filter(r=>r.id!==S.rec.id); toast('削除しました'); renderList(); }catch(e){fail(e)}
 }
 
 /* ---------- 印刷用（紙と同じ形） ---------- */
@@ -677,7 +701,11 @@ function renderPrint(){
 }
 function closePrint(){ document.getElementById('print').style.display='none'; document.getElementById('app').style.display=''; }
 
-document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&S.view==='detail'&&!S.modal) refresh(); });
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden&&S.view==='detail'&&!S.modal) refresh(true); });
+/* メモは打ちながら少しずつ保存する（アプリを切り替えても消えないように） */
+let memoT=null;
+function memoInput(v){ clearTimeout(memoT); const id=S.rec&&S.rec.id; memoT=setTimeout(()=>{ if(S.rec&&S.rec.id===id&&v!==S.rec.memo){ S.rec.memo=v; saveField('memo','',v); } },1500); }
+function memoDone(v){ clearTimeout(memoT); if(S.rec&&v!==S.rec.memo){ S.rec.memo=v; saveField('memo','',v); } }
 
 /* ---------- プレビュー用のダミー（Apps Script上では使われません） ---------- */
 const MOCK=(()=>{

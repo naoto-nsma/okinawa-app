@@ -133,7 +133,7 @@ const APP_MOD="kiroku";
 const IN_GAS=!!(window.google&&google.script&&google.script.run);
 const API_URL=((window.APP_CONFIG||{}).urls||{})[APP_MOD]||"";
 let KEY="";try{KEY=localStorage.getItem("passKey")||""}catch(e){}
-function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY|BUSY):/);return k?k[1]:""}
+function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY):/);return k?k[1]:""}
 function errText(e){return String((e&&e.message)||e||"").replace(/^.*?(BADKEY|NOKEY|BUSY):/,"")}
 function rawRpc(fn,args,key){
   if(IN_GAS)return new Promise((ok,ng)=>google.script.run.withSuccessHandler(ok).withFailureHandler(ng).rpc(fn,args,key));
@@ -142,8 +142,13 @@ function rawRpc(fn,args,key){
     if(fn==="ping"&&typeof MOCK!=="undefined")return Promise.resolve(true);
     return Promise.reject(new Error("設定ファイル（config.js）にURLが入っていません"));
   }
-  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key})})
-    .then(r=>r.json()).then(j=>{if(!j.ok)throw new Error(j.error);return j.data});
+  // 返事が来ないまま固まらないよう、90秒で打ち切る。通信の失敗は分かる言葉で知らせる
+  const ac=typeof AbortController!=="undefined"?new AbortController():null,tm=ac?setTimeout(()=>ac.abort(),90000):0;
+  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key}),signal:ac?ac.signal:undefined})
+    .then(r=>{if(!r.ok)throw Object.assign(new Error("サーバーが返事をしませんでした（"+r.status+"）。少し待ってから、もう一度お試しください"),{srv:1});return r.json()})
+    .then(j=>{if(!j.ok)throw new Error(String(j.error||"").replace(/^BUSY:/,""));return j.data},
+      e=>{throw new Error(e&&e.srv?e.message:e&&e.name==="AbortError"?"通信に時間がかかりすぎました。電波のよい所で、もう一度お試しください":e instanceof SyntaxError?"サーバーから正しい返事が来ませんでした。少し待ってから、もう一度お試しください":"通信できませんでした。電波を確かめて、もう一度お試しください")})
+    .finally(()=>{if(tm)clearTimeout(tm)});
 }
 function rpc(fn,args){return rawRpc(fn,args||[],KEY).catch(e=>{const c=errCode(e);if(c==="BADKEY"||c==="NOKEY")showGate(c==="NOKEY"?errText(e):"合言葉が変わりました。新しい合言葉を入力してください。");throw e})}
 function gateEsc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
@@ -176,7 +181,7 @@ function showGate(msg){
     btn.disabled=true;btn.textContent="確認しています…";err.hidden=true;
     try{await rawRpc("ping",[],v);try{localStorage.setItem("passKey",v)}catch(x){}KEY=v;location.reload()}
     catch(x){btn.disabled=false;btn.textContent="はじめる";const c=errCode(x);
-      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
+      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):(x&&x.message)||"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
   });
   setTimeout(()=>{const i=document.getElementById("gateKey");if(i)i.focus()},50);
 }
@@ -189,10 +194,12 @@ const pad=n=>String(n).padStart(2,"0");
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const $=id=>document.getElementById(id);
 const OFF=["有休","休","公休","希望休","休み"];
+// 有給などの休暇：出勤の人数には入れず、日ごとの表では一番下に業務と同じ形で並べる
+const LEAVE=["有給","特休"];const isLeave=d=>LEAVE.includes(d);
 const DUTY_COLOR={"総務":"#e6e0f7","テレ":"#dcebfb","特定":"#d9f0de","点検":"#fbe8c8","柔整":"#fbdde4","架電":"#d6eff5","浦添":"#efe4d0","発送":"#fff0b8","登録":"#e9e2d6","業者登録":"#e9e2d6","本社":"#e3e3e3","企画":"#efdcf4","有休":"#eeeeee","有給":"#fff4b0","事業者健診":"#e2f3c4"};
 const dutyBg=d=>DUTY_COLOR[d]||"#ececec";
 const SHORT={"事業者健診":"健診"};const ALIAS={"健診":"事業者健診"};const short=d=>SHORT[d]?esc(SHORT[d]):d.length>=4?esc(d.slice(0,2))+"<br>"+esc(d.slice(2)):esc(d);
-const now=new Date();
+let now=new Date();
 let tab="day", cur=new Date(now.getFullYear(),now.getMonth(),now.getDate()), months={}, me="";
 try{me=localStorage.getItem("shiftMe")||localStorage.getItem("lastName")||""}catch(e){}
 
@@ -205,7 +212,7 @@ function parse(grid,notes,tele,nameBg,BASE,Y,M){
   for(let c=1;c<r3.length;c++){const d=parseInt(r3[c],10);if(d>=1&&d<=31)cols.push([d,c])}
   for(let r=4;r<grid.length;r++){
     const row=grid[r]||[],name=String(row[0]||"").trim();
-    if(!name)continue;
+    if(!name||/^(合計|計|人数|出勤人数|備考|凡例|メモ)$/.test(name))continue;
     people.push(name);
     const bg=String(nameBg[r]||"").toLowerCase();if(bg&&bg!=="#ffffff")colors[name]=bg;
     cols.forEach(([d,c])=>{
@@ -214,7 +221,7 @@ function parse(grid,notes,tele,nameBg,BASE,Y,M){
       // 急な変更：「特定→休み」（急に休み）／「休→特定」（急に出勤）
       const ar=duty.split(/\s*(?:→|->|⇒)\s*/);
       let twc=null;
-      if(ar.length>=2){const a=ar[0],b=ar[ar.length-1],isOff=v=>!v||OFF.includes(v)||/^休み?$/.test(v);
+      if(ar.length>=2){const a=ar[0],b=ar[ar.length-1],isOff=v=>!v||OFF.includes(v)||isLeave(ALIAS[v]||v)||/^休み?$/.test(v);
         if(/^(在宅|テレ)$/.test(b)){chg="tw";was="事務所";duty=a;twc=true}
         else if(/^(出社|事務所)$/.test(b)){chg="office";was="在宅";duty=a;twc=false}
         else if(isOff(b)){chg="off";was=a||"出勤";duty=b||"休み"}else{chg="on";was=isOff(a)?(a||"休み"):a;duty=b}}
@@ -223,12 +230,14 @@ function parse(grid,notes,tele,nameBg,BASE,Y,M){
       // 1日に2つの業務：「浦添・健診」（メモは「9:00-12:00／13:00-17:00」のように「／」で区切る）
       let parts=null;const raw=duty;
       was=ALIAS[was]||was;
-      if(!chg&&/[・･]/.test(duty)){const ps=duty.split(/\s*[・･]\s*/).filter(p=>p&&!/^TEL$/i.test(p)&&!OFF.includes(p)&&!/^休み?$/.test(p)).map(p=>ALIAS[p]||p);
+      // 「浦添・健診→休み」：急に休んだ人を、もとの業務それぞれの行に出す
+      const wasParts=chg==="off"&&/[・･]/.test(was)?was.split(/\s*[・･]\s*/).filter(Boolean).map(p=>ALIAS[p]||p):null;
+      if(chg!=="off"&&/[・･]/.test(duty)){const ps=duty.split(/\s*[・･]\s*/).filter(p=>p&&!/^TEL$/i.test(p)&&!OFF.includes(p)&&!/^休み?$/.test(p)).map(p=>ALIAS[p]||p);
         if(ps.length>=2){const ms=memo?memo.split(/\s*／\s*|\s+\/\s+/):[];const L=ps.length===2?["午前","午後"]:ps.map((_,i)=>"①②③④⑤"[i]||String(i+1));
           parts=ps.map((p,i)=>({duty:p,label:L[i],memo:ms.length===ps.length?ms[i]:(i===0?(memo||bt):"")}));duty=ps[0]}
         else duty=ps[0]||duty}
       else duty=ALIAS[duty]||duty;
-      (days[d]=days[d]||[]).push({name,duty,parts,chg,was,memo:memo||(chg==='off'?'':bt),tw:twc===null?TW.has(r+","+c):twc,tel:/TEL/i.test(extra)||/TEL/i.test(raw)});
+      (days[d]=days[d]||[]).push({name,duty,parts,wasParts,chg,was,memo:memo||(chg==='off'?'':bt),tw:twc===null?TW.has(r+","+c):twc,tel:/TEL/i.test(extra)||/TEL/i.test(raw)});
     });
   }
   // リーダー・サブリーダーだけ色を付ける：同じ色が3人以上いる色（メンバーの色）は付けない
@@ -245,15 +254,19 @@ async function month(y,m){
 }
 function setStatus(m){$("status").innerHTML=m?`<div class="notice">${esc(m)}</div>`:""}
 
-async function render(){
+let renderSeq=0,lastLoad=Date.now();
+async function render(keepScroll){
+  const seq=++renderSeq;
+  const box=$("mbox"),sl=keepScroll&&box?box.scrollLeft:null,st=keepScroll&&box?box.scrollTop:null;
   for(const t of ["day","month","next"])$("tab-"+t).setAttribute("aria-selected",t===tab);
   const base=tab==="day"?cur:new Date(now.getFullYear(),now.getMonth()+(tab==="next"?1:0),1);
   const y=base.getFullYear(),m=base.getMonth()+1,el=$("view");
   let data;
-  try{data=await month(y,m)}catch(e){if(errCode(e))return;el.innerHTML=`<p class="empty">シフト表を読み込めませんでした。開き直してください。</p>`;return}
+  try{data=await month(y,m)}catch(e){if(seq!==renderSeq||errCode(e))return;el.innerHTML=`<p class="empty">シフト表を読み込めませんでした。開き直してください。</p>`;return}
+  if(seq!==renderSeq)return; // 別のタブに切り替わったあとに届いた古い返事は使わない
   if(!data.found){el.innerHTML=(tab==="day"?nav():"")+`<p class="empty">${m}月のシフト表はまだありません。</p>`;return}
   el.innerHTML=tab==="day"?dayView(data,y,m):monthView(data,y,m);
-  if(tab!=="day")scrollToToday();
+  if(tab!=="day"){const b2=$("mbox");if(sl!==null&&b2){b2.scrollLeft=sl;b2.scrollTop=st}else scrollToToday()}
 }
 function isToday(d){return d.getFullYear()===now.getFullYear()&&d.getMonth()===now.getMonth()&&d.getDate()===now.getDate()}
 function nav(){
@@ -272,7 +285,7 @@ function monthView(data,y,m){
     for(let d=1;d<=days;d++){
       const w=new Date(y,m-1,d).getDay(),e=map[n+"|"+d];
       if(e&&e.duty&&e.chg!=="off")(e.parts?e.parts.map(p=>p.duty):[e.duty]).forEach(x=>used.add(x));
-      r+=`<td class="c ${kind(d)}${d===todayD?" now":""}${e&&e.memo?" hm":""}"${e&&e.memo?` title="${esc(e.memo)}"`:""}>${e&&e.chg==="off"?`<s class="was">${short(e.was)}</s>`:e&&e.parts?e.parts.map(p=>`<span class="du du2${e.tw?" twc":""}" style="background:${e.tw?"var(--tw-cell)":dutyBg(p.duty)}">${short(p.duty)}</span>`).join(""):e&&e.duty?`<span class="du${e.tw?" twc":""}${e.chg?" cg":""}" style="background:${e.tw?"var(--tw-cell)":dutyBg(e.duty)}">${short(e.duty)}</span>`:""}${e&&e.tel?`<span class="t">TEL</span>`:""}</td>`;
+      r+=`<td class="c ${kind(d)}${d===todayD?" now":""}${e&&e.memo?" hm":""}"${e&&e.memo?` title="${esc(e.memo)}"`:""}>${e&&e.chg==="off"?`<s class="was">${short(e.was)}</s>`:e&&e.parts?e.parts.map(p=>`<span class="du du2${e.tw?" twc":""}${e.chg?" cg":""}" style="background:${e.tw?"var(--tw-cell)":dutyBg(p.duty)}">${short(p.duty)}</span>`).join(""):e&&e.duty?`<span class="du${e.tw?" twc":""}${e.chg?" cg":""}" style="background:${e.tw?"var(--tw-cell)":dutyBg(e.duty)}">${short(e.duty)}</span>`:""}${e&&e.tel?`<span class="t">TEL</span>`:""}</td>`;
     }
     return `<tr>${r}</tr>`;
   }).join("");
@@ -284,17 +297,18 @@ function monthView(data,y,m){
 function scrollToToday(){const c=$("todayCol"),b=$("mbox");if(c&&b)b.scrollLeft=Math.max(0,c.offsetLeft-100-44)}
 function dayView(data,y,m){
   const d=cur.getDate(),list=(data.days[d]||[]);
-  const work=list.filter(x=>x.duty&&!OFF.includes(x.duty)),off=list.filter(x=>OFF.includes(x.duty));
+  const work=list.filter(x=>x.duty&&!OFF.includes(x.duty)&&!isLeave(x.duty)),off=list.filter(x=>OFF.includes(x.duty)),leave=list.filter(x=>isLeave(x.duty));
   const tel=list.filter(x=>x.tel);
   const groups={};work.flatMap(x=>x.parts?x.parts.map((p,i)=>({...x,duty:p.duty,memo:p.memo,part:p.label,tel:x.tel&&i===0})):[x]).forEach(x=>(groups[x.duty]=groups[x.duty]||[]).push(x));
-  list.filter(x=>x.chg==="off"&&x.was&&!OFF.includes(x.was)).forEach(x=>(groups[x.was]=groups[x.was]||[]).push(x));
+  list.filter(x=>x.chg==="off"&&x.was&&!OFF.includes(x.was)&&!isLeave(x.was)).forEach(x=>(x.wasParts||[x.was]).forEach(w=>(groups[w]=groups[w]||[]).push(x)));
+  leave.forEach(x=>(groups[x.duty]=groups[x.duty]||[]).push({...x,chg:x.chg==="off"?"":x.chg}));
   const who=x=>x.chg==="off"?`<div class="nl gone"><span class="slot"></span><span class="nm2"><s>${esc(x.name)}</s><span class="chg">→${esc(x.duty==="休"?"休み":x.duty)}</span></span></div>`:`<div class="nl"><span class="slot">${x.tel?`<span class="telb">TEL</span>`:""}</span><span class="nm2">${esc(x.name)}${x.chg==="on"?`<span class="chg"><s>${esc(x.was==="休"?"休み":x.was)}</s>→出勤</span>`:""}${x.chg==="tw"?`<span class="chg"><s>事務所</s>→在宅</span>`:x.chg==="office"?`<span class="chg"><s>在宅</s>→事務所</span>`:x.tw?`<span class="tw">在宅</span>`:""}${x.part?`<span class="pt">${esc(x.part)}</span>`:""}${x.memo?`<span class="memo">${esc(x.memo)}</span>`:""}</span></div>`;
   const chgOff=list.filter(x=>x.chg==="off"),chgOn=list.filter(x=>x.chg==="on");
   const live=k=>groups[k].filter(x=>x.chg!=="off").length;
   Object.keys(groups).forEach(k=>groups[k].sort((a,b)=>(a.chg==="off")-(b.chg==="off")));
-  const PRI=["特定","柔整","架電"],LAST=["有給","有休"],pr=k=>{if(LAST.includes(k))return 999;const i=PRI.indexOf(k);return i<0?99:i};const order=Object.keys(groups).sort((a,b)=>pr(a)-pr(b)||live(b)-live(a));
-  let h=nav()+`<div class="dayhead">${m}月${d}日（${data.hol[d]?"祝":WD[cur.getDay()]}）${data.hol[d]?`<span class="pill cnt">${esc(data.hol[d])}</span>`:""}${isToday(cur)?`<span class="pill now">今日</span>`:""}<span class="pill cnt">出勤 ${work.length}人${work.some(x=>x.tw)?`（在宅 ${work.filter(x=>x.tw).length}人）`:""}</span></div>`;
-  if(!work.length&&!off.length)return h+`<p class="empty">この日のシフトはありません</p>`;
+  const PRI=["特定","柔整","架電"],pr=k=>{if(isLeave(k))return 999;const i=PRI.indexOf(k);return i<0?99:i};const order=Object.keys(groups).sort((a,b)=>pr(a)-pr(b)||live(b)-live(a));
+  let h=nav()+`<div class="dayhead">${m}月${d}日（${data.hol[d]?"祝":WD[cur.getDay()]}）${data.hol[d]?`<span class="pill cnt">${esc(data.hol[d])}</span>`:""}${isToday(cur)?`<span class="pill now">今日</span>`:""}<span class="pill cnt">出勤 ${work.filter(x=>x.chg!=="off").length}人${work.some(x=>x.tw)?`（在宅 ${work.filter(x=>x.tw).length}人）`:""}</span></div>`;
+  if(!work.length&&!off.length&&!leave.length)return h+`<p class="empty">この日のシフトはありません</p>`;
   let rows="";
   rows+=order.map(k=>`<tr><td class="k"><span class="du dk" style="background:${dutyBg(k)}">${esc(k)}</span><span class="n">${live(k)}人${groups[k].length>live(k)?`<br><span class="gn">急な休み ${groups[k].length-live(k)}</span>`:""}</span></td><td>${groups[k].map(who).join("")}</td></tr>`).join("");
   const offN=off.filter(x=>x.chg!=="off");
@@ -304,10 +318,21 @@ function dayView(data,y,m){
 document.addEventListener("click",e=>{
   const b=e.target.closest("button");if(!b)return;
   if(b.dataset.tab){tab=b.dataset.tab;render();return}
-  if(b.dataset.mv!==undefined){const v=+b.dataset.mv;cur=v===0?new Date(now.getFullYear(),now.getMonth(),now.getDate()):new Date(cur.getFullYear(),cur.getMonth(),cur.getDate()+v);render();return}
+  if(b.dataset.mv!==undefined){const v=+b.dataset.mv;if(v===0)now=new Date();cur=v===0?new Date(now.getFullYear(),now.getMonth(),now.getDate()):new Date(cur.getFullYear(),cur.getMonth(),cur.getDate()+v);render();return}
 });
 $("todayLabel").textContent=`${now.getFullYear()}年${now.getMonth()+1}月${now.getDate()}日（${WD[now.getDay()]}）`;
 if(IN_PWA)$("backMenu").hidden=false;
+// 開いたまま日付が変わったとき・しばらく見ていなかったときは、今日に合わせて読み直す（急な変更も反映される）
+function freshen(){
+  const n=new Date(),dayChanged=n.toDateString()!==now.toDateString();
+  if(!dayChanged&&Date.now()-lastLoad<5*60e3)return;
+  if(dayChanged&&isToday(cur))cur=new Date(n.getFullYear(),n.getMonth(),n.getDate());
+  now=n;months={};lastLoad=Date.now();
+  $("todayLabel").textContent=`${now.getFullYear()}年${now.getMonth()+1}月${now.getDate()}日（${WD[now.getDay()]}）`;
+  if(KEY)render(!dayChanged); // 日付が変わらないときは、月の表の見ていた位置をそのままにする
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)freshen()});
+setInterval(()=>{if(!document.hidden)freshen()},60e3);
 if(KEY)render(); else showGate("");
 </script>
 </body></html>

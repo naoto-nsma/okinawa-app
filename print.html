@@ -177,7 +177,7 @@ const APP_MOD="print";
 const IN_GAS=!!(window.google&&google.script&&google.script.run);
 const API_URL=((window.APP_CONFIG||{}).urls||{})[APP_MOD]||"";
 let KEY="";try{KEY=localStorage.getItem("passKey")||""}catch(e){}
-function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY|BUSY):/);return k?k[1]:""}
+function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY):/);return k?k[1]:""}
 function errText(e){return String((e&&e.message)||e||"").replace(/^.*?(BADKEY|NOKEY|BUSY):/,"")}
 function rawRpc(fn,args,key){
   if(IN_GAS)return new Promise((ok,ng)=>google.script.run.withSuccessHandler(ok).withFailureHandler(ng).rpc(fn,args,key));
@@ -186,8 +186,13 @@ function rawRpc(fn,args,key){
     if(fn==="ping"&&typeof MOCK!=="undefined")return Promise.resolve(true);
     return Promise.reject(new Error("設定ファイル（config.js）にURLが入っていません"));
   }
-  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key})})
-    .then(r=>r.json()).then(j=>{if(!j.ok)throw new Error(j.error);return j.data});
+  // 返事が来ないまま固まらないよう、90秒で打ち切る。通信の失敗は分かる言葉で知らせる
+  const ac=typeof AbortController!=="undefined"?new AbortController():null,tm=ac?setTimeout(()=>ac.abort(),90000):0;
+  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key}),signal:ac?ac.signal:undefined})
+    .then(r=>{if(!r.ok)throw Object.assign(new Error("サーバーが返事をしませんでした（"+r.status+"）。少し待ってから、もう一度お試しください"),{srv:1});return r.json()})
+    .then(j=>{if(!j.ok)throw new Error(String(j.error||"").replace(/^BUSY:/,""));return j.data},
+      e=>{throw new Error(e&&e.srv?e.message:e&&e.name==="AbortError"?"通信に時間がかかりすぎました。電波のよい所で、もう一度お試しください":e instanceof SyntaxError?"サーバーから正しい返事が来ませんでした。少し待ってから、もう一度お試しください":"通信できませんでした。電波を確かめて、もう一度お試しください")})
+    .finally(()=>{if(tm)clearTimeout(tm)});
 }
 function rpc(fn,args){return rawRpc(fn,args||[],KEY).catch(e=>{const c=errCode(e);if(c==="BADKEY"||c==="NOKEY")showGate(c==="NOKEY"?errText(e):"合言葉が変わりました。新しい合言葉を入力してください。");throw e})}
 function gateEsc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
@@ -220,7 +225,7 @@ function showGate(msg){
     btn.disabled=true;btn.textContent="確認しています…";err.hidden=true;
     try{await rawRpc("ping",[],v);try{localStorage.setItem("passKey",v)}catch(x){}KEY=v;location.reload()}
     catch(x){btn.disabled=false;btn.textContent="はじめる";const c=errCode(x);
-      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
+      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):(x&&x.message)||"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
   });
   setTimeout(()=>{const i=document.getElementById("gateKey");if(i)i.focus()},50);
 }
@@ -247,15 +252,15 @@ function renderWho(){
 }
 $("who").addEventListener("click",e=>{
   if(e.target.id==="moreWho"){showAll=true;renderWho();return}
-  const b=e.target.closest(".chip[data-n]");if(!b)return;who=b.dataset.n;store("print_who",who);renderWho();
+  const b=e.target.closest(".chip[data-n]");if(!b)return;who=b.dataset.n;store("print_who",who);start.req="";renderWho();
 });
 function renderCust(){
   const last=store("print_cust");let list=S.customers.slice();const i=list.indexOf(last);if(i>0){list.splice(i,1);list.unshift(last)}
   $("cust").innerHTML=`<option value="">選んでください</option>`+list.map(c=>`<option${c===last?" selected":""}>${esc(c)}</option>`).join("");
 }
 function renderSide(){$("side").querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.v===side)))}
-$("side").addEventListener("click",e=>{const b=e.target.closest("button[data-v]");if(!b)return;side=b.dataset.v;store("print_side",side);renderSide();recalc()});
-document.querySelectorAll(".step button").forEach(b=>b.addEventListener("click",()=>{const t=$(b.dataset.t);t.value=Math.max(0,(Number(t.value)||0)+Number(b.dataset.d))||"";recalc()}));
+$("side").addEventListener("click",e=>{const b=e.target.closest("button[data-v]");if(!b)return;side=b.dataset.v;store("print_side",side);start.req="";renderSide();recalc()});
+document.querySelectorAll(".step button").forEach(b=>b.addEventListener("click",()=>{const t=$(b.dataset.t);t.value=Math.max(0,(Number(t.value)||0)+Number(b.dataset.d))||"";start.req="";recalc()}));
 ["nColor","nMono"].forEach(id=>$(id).addEventListener("input",recalc));
 function recalc(){
   const k=side==="両面"?2:1,c=intv("nColor")*k,m=intv("nMono")*k,p=S.prices;
@@ -265,15 +270,18 @@ function recalc(){
   const parts=[];if(c)parts.push("カラー "+fmt(c)+"×"+unit(p.color));if(m)parts.push("モノクロ "+fmt(m)+"×"+unit(p.mono));
   $("calc").textContent=parts.join(" ＋ ");
 }
+["nColor","nMono","memo","cust"].forEach(id=>{const el=$(id);if(el)el.addEventListener("input",()=>{start.req=""})});
 $("saveBtn").addEventListener("click",()=>{
   const p={who,customer:$("cust").value,side,color:intv("nColor"),mono:intv("nMono"),memo:$("memo").value.trim()};
   if(!p.who)return showMsg("msg","印刷した人を選んでください");
   if(!p.customer)return showMsg("msg","顧客を選んでください");
   if(!p.color&&!p.mono)return showMsg("msg","カラーかモノクロの枚数を入れてください");
+  if(!start.req)start.req=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+  p.reqId=start.req; // 通信が切れて押し直したときの二重登録を防ぐ番号（サーバー側で使う）
   const b=$("saveBtn");b.disabled=true;b.textContent="記録中…";showMsg("msg","");
-  rpc("saveEntry",[p]).then(r=>{
+  rpc("saveEntry",[p]).then(r=>{start.req="";
     store("print_cust",p.customer);S.recent=r.recent;renderRecent();
-    showMsg("msg","記録しました："+p.customer+" "+yen(r.cost),true);
+    showMsg("msg",r.dup?"この記録は、さきほど通信が切れたときにもう入っていました（二重には記録していません）":"記録しました："+p.customer+" "+yen(r.cost),true);
     $("nColor").value="";$("nMono").value="";$("memo").value="";recalc();renderCust();
   }).catch(e=>{if(!errCode(e))showMsg("msg","記録できませんでした："+errText(e))}).finally(()=>{b.disabled=false;b.textContent="記録する"});
 });
@@ -304,8 +312,12 @@ $("recent").addEventListener("click",e=>{
   const me=()=>{if(!who)fm("上の「印刷した人」で自分の名前を選んでから、もう一度押してください");return who};
   q(".x-cancel").onclick=()=>f.remove();
   q(".x-save").onclick=function(){
-    if(!me())return;const b=this;b.disabled=true;b.textContent="保存中…";
-    rpc("updateEntry",[{id:r.id,date:q(".x-date").value,customer:q(".x-cust").value,side:xs,color:q(".x-c").value,mono:q(".x-m").value,memo:q(".x-memo").value.trim(),who}])
+    if(!me())return;
+    const num=v=>{const n=Math.round(Number(v));return isFinite(n)&&n>0?n:0},xc=num(q(".x-c").value),xm=num(q(".x-m").value);
+    if(!xc&&!xm)return fm("カラーかモノクロの枚数を入れてください");
+    if(!q(".x-date").value)return fm("日付を入れてください");
+    const b=this;b.disabled=true;b.textContent="保存中…";
+    rpc("updateEntry",[{id:r.id,date:q(".x-date").value,customer:q(".x-cust").value,side:xs,color:xc,mono:xm,memo:q(".x-memo").value.trim(),who}])
       .then(res=>{S.recent=res.recent;renderRecent();showMsg("msg","訂正しました："+q(".x-cust").value,true)})
       .catch(err=>{if(!errCode(err)){fm("訂正できませんでした："+errText(err));b.disabled=false;b.textContent="訂正を保存"}});
   };
@@ -342,7 +354,8 @@ function renderSum(d){
   const k=d.counter||{entries:[]};
   $("ctrList").innerHTML=k.entries.length?k.entries.map(e=>{
     const lk=(e.lackC==null&&e.lackM==null)?`<span class="lack">はじめての入力</span>`:
-      `<span class="lack ${(e.lackC||0)+(e.lackM||0)>0?"bad":"good"}">${(e.lackC||0)+(e.lackM||0)>0?"記録漏れ カラー "+fmt(Math.max(0,e.lackC))+"・モノクロ "+fmt(Math.max(0,e.lackM)):"記録漏れなし"}</span>`;
+      // カラーとモノクロは別々に判断する（片方の差がもう片方で打ち消されて「漏れなし」に見えないように）
+      ((Math.max(0,e.lackC||0)>0||Math.max(0,e.lackM||0)>0)?`<span class="lack bad">記録漏れ カラー ${fmt(Math.max(0,e.lackC||0))}・モノクロ ${fmt(Math.max(0,e.lackM||0))}</span>`:`<span class="lack good">記録漏れなし</span>`);
     return `<div class="ctr"><div class="hd2"><span>${esc(e.at)}</span>${lk}</div><div class="note">カウンター：カラー ${fmt(e.color)}・モノクロ ${fmt(e.mono)}（${esc(e.who)}）</div></div>`}).join(""):`<p class="note">まだ入力がありません。最初の入力が基準になり、次の入力から差がわかります。</p>`;
   if(k.lastColor!=null){$("kColor").placeholder="前回 "+fmt(k.lastColor);$("kMono").placeholder="前回 "+fmt(k.lastMono)}
 }
@@ -351,7 +364,8 @@ $("mNext").onclick=()=>{if(ym<ymNow()){ym=ymAdd(ym,1);loadSum()}};
 $("kBtn").onclick=()=>{
   if(!who)return showMsg("kMsg","「記録する」タブで自分の名前を選んでから、もう一度押してください");
   const p={color:intv("kColor"),mono:intv("kMono"),who,ym};
-  if(!p.color&&!p.mono)return showMsg("kMsg","カウンターの数字を入れてください");
+  // 片方だけだと、空いた方が0として記録され、次の月の差が大きく狂うので両方そろえる
+  if(!p.color||!p.mono)return showMsg("kMsg","カラーとモノクロ、両方のカウンターの数字を入れてください");
   const b=$("kBtn");b.disabled=true;b.textContent="記録中…";showMsg("kMsg","");
   rpc("saveCounter",[p]).then(d=>{renderSum(d);$("kColor").value="";$("kMono").value="";showMsg("kMsg","カウンターを記録しました",true)})
     .catch(e=>{if(!errCode(e))showMsg("kMsg",errText(e))}).finally(()=>{b.disabled=false;b.textContent="カウンターを記録する"});
@@ -367,7 +381,7 @@ function start(){
     renderWho();renderCust();renderRecent();recalc();
     $("saveBtn").disabled=false;$("saveBtn").textContent="記録する";
     if(!S.customers.length)showMsg("msg","顧客がまだありません。スプレッドシートの「設定」を確認してください");
-  }).catch(e=>{if(!errCode(e))showMsg("msg","読み込めませんでした："+errText(e))});
+  }).catch(e=>{if(!errCode(e))showMsg("msg","読み込めませんでした："+errText(e)+"（画面を開き直してください）")});
 }
 (function(){const n=new Date(),W=["日","月","火","水","木","金","土"];$("todayLabel").textContent=n.getFullYear()+"年"+(n.getMonth()+1)+"月"+n.getDate()+"日（"+W[n.getDay()]+"）"})();
 if(IN_PWA)$("backMenu").hidden=false;

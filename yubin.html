@@ -214,7 +214,7 @@ const APP_MOD="yubin";
 const IN_GAS=!!(window.google&&google.script&&google.script.run);
 const API_URL=((window.APP_CONFIG||{}).urls||{})[APP_MOD]||"";
 let KEY="";try{KEY=localStorage.getItem("passKey")||""}catch(e){}
-function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY|BUSY):/);return k?k[1]:""}
+function errCode(e){const m=String((e&&e.message)||e||"");const k=m.match(/(BADKEY|NOKEY):/);return k?k[1]:""}
 function errText(e){return String((e&&e.message)||e||"").replace(/^.*?(BADKEY|NOKEY|BUSY):/,"")}
 function rawRpc(fn,args,key){
   if(IN_GAS)return new Promise((ok,ng)=>google.script.run.withSuccessHandler(ok).withFailureHandler(ng).rpc(fn,args,key));
@@ -223,8 +223,13 @@ function rawRpc(fn,args,key){
     if(fn==="ping"&&typeof MOCK!=="undefined")return Promise.resolve(true);
     return Promise.reject(new Error("設定ファイル（config.js）にURLが入っていません"));
   }
-  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key})})
-    .then(r=>r.json()).then(j=>{if(!j.ok)throw new Error(j.error);return j.data});
+  // 返事が来ないまま固まらないよう、90秒で打ち切る。通信の失敗は分かる言葉で知らせる
+  const ac=typeof AbortController!=="undefined"?new AbortController():null,tm=ac?setTimeout(()=>ac.abort(),90000):0;
+  return fetch(API_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({fn,args,key}),signal:ac?ac.signal:undefined})
+    .then(r=>{if(!r.ok)throw Object.assign(new Error("サーバーが返事をしませんでした（"+r.status+"）。少し待ってから、もう一度お試しください"),{srv:1});return r.json()})
+    .then(j=>{if(!j.ok)throw new Error(String(j.error||"").replace(/^BUSY:/,""));return j.data},
+      e=>{throw new Error(e&&e.srv?e.message:e&&e.name==="AbortError"?"通信に時間がかかりすぎました。電波のよい所で、もう一度お試しください":e instanceof SyntaxError?"サーバーから正しい返事が来ませんでした。少し待ってから、もう一度お試しください":"通信できませんでした。電波を確かめて、もう一度お試しください")})
+    .finally(()=>{if(tm)clearTimeout(tm)});
 }
 function rpc(fn,args){return rawRpc(fn,args||[],KEY).catch(e=>{const c=errCode(e);if(c==="BADKEY"||c==="NOKEY")showGate(c==="NOKEY"?errText(e):"合言葉が変わりました。新しい合言葉を入力してください。");throw e})}
 function gateEsc(s){return String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
@@ -257,7 +262,7 @@ function showGate(msg){
     btn.disabled=true;btn.textContent="確認しています…";err.hidden=true;
     try{await rawRpc("ping",[],v);try{localStorage.setItem("passKey",v)}catch(x){}KEY=v;location.reload()}
     catch(x){btn.disabled=false;btn.textContent="はじめる";const c=errCode(x);
-      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
+      err.textContent=c==="BADKEY"?"合言葉が違います。もう一度確かめてください。":c?errText(x):(x&&x.message)||"つながりませんでした。電波のよい所で、もう一度押してください。";err.hidden=false}
   });
   setTimeout(()=>{const i=document.getElementById("gateKey");if(i)i.focus()},50);
 }
@@ -269,12 +274,17 @@ const IN_PWA=!IN_GAS&&!!API_URL;
 const RUN={get run(){let ok=function(){},ng=function(){};const o=new Proxy({},{get:function(_,p){
   if(p==="withSuccessHandler")return function(f){ok=f;return o};
   if(p==="withFailureHandler")return function(f){ng=f;return o};
-  return function(){return rpc(p,Array.prototype.slice.call(arguments)).then(ok,function(e){if(!errCode(e))ng(e)})}}});return o}};
+  return function(){return rpc(p,Array.prototype.slice.call(arguments)).then(ok,function(e){ng(new Error(errText(e)))})}}});return o}};
 function startApp(){
   var $ = function(id){ return document.getElementById(id); };
   var yen = function(n){ return '¥' + (Number(n)||0).toLocaleString('ja-JP'); };
   var esc = function(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); };
   var customers = [], photoData = null, unit = null, forceMismatch = false, seq = 0, reading = false, dateRead = false, today = '';
+  // 登録ごとの番号：通信が切れて押し直しても、同じ登録が2回入らないようにする
+  var rid = function(){ return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); };
+  var entryReq = rid(), sendReq = rid();
+  // 入力を直したら別の登録として扱う（直した内容が「重複」として捨てられないように）
+  document.addEventListener('input', function(ev){ var t = ev.target; if (!t || !t.closest) return; if (t.closest('#sendView, #sForm, [id^="s"]') && /^s[A-Z]/.test(t.id || '')) sendReq = rid(); else entryReq = rid(); }, true);
 
   function showMsg(t, ok){ var m=$('msg'); m.textContent=t; m.className='msg'+(ok?' ok':''); m.hidden=!t; }
   function store(k, v){ try { if (v == null) return localStorage.getItem(k); localStorage.setItem(k, v); } catch(e) { return null; } }
@@ -320,6 +330,7 @@ function startApp(){
   function onPick(e){
     var f = e.target.files && e.target.files[0]; if (!f) return;
     var img = new Image(), url = URL.createObjectURL(f);
+    img.onerror = function(){ URL.revokeObjectURL(url); showMsg('この写真は読み込めませんでした。カメラで撮り直すか、別の写真を選んでください'); };
     img.onload = function(){
       var max=1600, s=Math.min(1, max/Math.max(img.width,img.height));
       var c=document.createElement('canvas'); c.width=Math.round(img.width*s); c.height=Math.round(img.height*s);
@@ -462,11 +473,12 @@ function startApp(){
     RUN.run.withSuccessHandler(function(r){
       var total = lines.reduce(function(a,l){ return a + Number(l.amount); }, 0);
       showMsg(lines.length===1 ? '登録しました：'+lines[0].customer+' '+yen(total) : '登録しました：'+lines.length+'顧客に分けて合計 '+yen(total), true);
-      customers = r.customers; renderRecent(r.recent); resetForm();
+      if (r.dup) showMsg('この登録は、さきほど通信が切れたときにもう入っていました（二重には登録していません）', true);
+      entryReq = rid(); customers = r.customers; renderRecent(r.recent); resetForm();
       btn.disabled = false; resetMismatch(); window.scrollTo(0,0);
     }).withFailureHandler(function(err){
       showMsg('登録できませんでした：'+err.message); btn.disabled = false; resetMismatch();
-    }).saveEntry({ date: date, lines: lines, total: amount, memo: $('fMemo').value.trim(), who: who, photo: photoData });
+    }).saveEntry({ date: date, lines: lines, total: amount, memo: $('fMemo').value.trim(), who: who, photo: photoData, reqId: entryReq });
   };
 
   function resetForm(){
@@ -559,6 +571,7 @@ function startApp(){
   function sPick(e){
     var f = e.target.files && e.target.files[0]; if (!f) return;
     var img = new Image(), url = URL.createObjectURL(f);
+    img.onerror = function(){ URL.revokeObjectURL(url); smsg('この写真は読み込めませんでした。カメラで撮り直すか、別の写真を選んでください'); };
     img.onload = function(){
       // 取扱票は横長で文字が細かいので、少し大きめに送る
       var max=2200, s=Math.min(1, max/Math.max(img.width,img.height));
@@ -616,11 +629,12 @@ function startApp(){
     if (amount === '') { $('sEditBox').hidden = false; return smsg('料金を読み取れていません。「手で直す」から入力してください'); }
     if (!$('sCust').value) return smsg('顧客を選んでください');
     var p = { date: date, customer: $('sCust').value, kind: $('sIssue').dataset.kind || '', count: $('sCount').value, amount: amount,
-      issue: $('sIssue').value.trim(), detail: $('sDetailIn').value.trim(), memo: $('sMemo').value.trim(), who: who, photo: sPhotoData, force: sForce };
+      issue: $('sIssue').value.trim(), detail: $('sDetailIn').value.trim(), memo: $('sMemo').value.trim(), who: who, photo: sPhotoData, force: sForce, reqId: sendReq };
     var btn = $('sSaveBtn'); btn.disabled = true; btn.textContent = '登録中…';
     RUN.run.withSuccessHandler(function(r){
       smsg('登録しました：' + p.customer + '　' + (p.count !== '' ? Number(p.count).toLocaleString() + '通　' : '') + yen(p.amount), true);
-      renderSend(r.send); sReset(); btn.disabled = false; window.scrollTo(0,0);
+      if (r.dup) smsg('この発送は、さきほど通信が切れたときにもう入っていました（二重には登録していません）', true);
+      sendReq = rid(); renderSend(r.send); sReset(); btn.disabled = false; window.scrollTo(0,0);
     }).withFailureHandler(function(err){
       btn.disabled = false;
       var m = String(err && err.message || err);
