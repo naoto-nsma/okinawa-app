@@ -250,7 +250,9 @@ function render(){
   $("band").textContent=p.open?`${p.m}月分の〆切：${fmtDue(p.due)}${p.dueTime&&p.dueTime!=="23:59"?" "+p.dueTime:""}まで${p.daysLeft?" あと"+p.daysLeft+"日":"（今日まで）"}`:
     // 受付前（今月の受付開始日より前）は「この月分は○日から」、〆切のあとは「次の月分は○日から」
     (String(p.nextOpen).slice(0,7)===String(I.today||"").slice(0,7)?`${p.m}月分は ${fmtDue(p.nextOpen)} から受け付けます`:`${p.m%12+1}月分は ${fmtDue(p.nextOpen)} から受け付けます`);
-  $("status").innerHTML=sent?`<b>送信済み</b>（${esc(sent.at)}）。${p.open?"〆切までは何度でも直して送り直せます":"送った内容を表示しています"}`:(p.open?"まだ送っていません":"この月の送信はありません");
+  // 送ったあとに管理者が有給を登録した人には「送り直しは不要」と出す（有給は自動でシフトに入るため）
+  const paidLater=sent&&(I.reqs||[]).some(r=>r.k==="paid"&&!(sent.days&&sent.days[r.d]&&sent.days[r.d].k==="paid"));
+  $("status").innerHTML=sent?`<b>送信済み</b>（${esc(sent.at)}）。${paidLater?"有給は管理者が登録しました。<b>送り直しは不要です。</b>":p.open?"〆切までは何度でも直して送り直せます":"送った内容を表示しています"}`:(p.open?"まだ送っていません":"この月の送信はありません");
   const un=unanswered();
   renderReq();
   if(sent&&un.length&&p.open)$("status").innerHTML+=`<br><b style="color:var(--off)">新しいお願いがあります。答えてから送り直してください</b>`;
